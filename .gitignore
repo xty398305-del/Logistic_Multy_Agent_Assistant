@@ -1,0 +1,37 @@
+# Environment
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# Virtual Environment
+venv/
+.venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Node / React
+web/
+logistics_agent_web/node_modules/
+logistics_agent_web/dist/
+logistics_agent_web/.env.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+*.log
