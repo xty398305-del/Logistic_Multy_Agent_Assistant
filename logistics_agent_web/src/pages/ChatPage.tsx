@@ -16,6 +16,7 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string | undefined>();
   const [error, setError] = useState('');
+  const [lastFailedMsg, setLastFailedMsg] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -51,6 +52,7 @@ export default function ChatPage() {
     } catch (err: unknown) {
       const apiErr = extractApiError(err);
       setError(apiErr.message);
+      setLastFailedMsg(msg);
     } finally {
       setLoading(false);
     }
@@ -105,8 +107,16 @@ export default function ChatPage() {
         )}
 
         {error && (
-          <div className="mx-auto max-w-md bg-red-50 text-red-700 text-sm px-4 py-3 rounded-lg border border-red-200">
-            ⚠️ {error}
+          <div className="mx-auto max-w-md bg-red-50 text-red-700 text-sm px-4 py-3 rounded-lg border border-red-200 flex items-center justify-between gap-3">
+            <span>⚠️ {error}</span>
+            {lastFailedMsg && (
+              <button
+                onClick={() => { setError(''); setLastFailedMsg(''); handleSend(lastFailedMsg); }}
+                className="shrink-0 text-red-700 font-medium hover:text-red-900 underline"
+              >
+                重试
+              </button>
+            )}
           </div>
         )}
 

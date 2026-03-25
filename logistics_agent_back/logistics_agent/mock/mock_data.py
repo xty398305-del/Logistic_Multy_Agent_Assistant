@@ -5,6 +5,8 @@ All data follows the exact JSON structures defined in the T6 API documentation.
 
 from __future__ import annotations
 
+import itertools
+
 # ============================================================================
 # Shipping Channels
 # ============================================================================
@@ -324,9 +326,9 @@ EXPRESS_INFO: dict[str, dict] = {
 # Auto-increment counter for new orders
 # ============================================================================
 
-_order_counter = 7000
+_order_counter = itertools.count(7001)
+
+
 def next_order_id() -> int:
-    """Return an incrementing order ID for newly created mock orders."""
-    global _order_counter
-    _order_counter += 1
-    return _order_counter
+    """Return an incrementing order ID for newly created mock orders (thread-safe)."""
+    return next(_order_counter)

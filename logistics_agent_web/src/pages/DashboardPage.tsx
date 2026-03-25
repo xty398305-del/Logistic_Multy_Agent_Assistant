@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import OrderCard from '../components/OrderCard';
 import TrackingTimeline from '../components/TrackingTimeline';
-import { fetchOrders, fetchTracking } from '../services/api';
+import { fetchOrders, fetchTracking, extractApiError } from '../services/api';
 import type { OrderSummary, TrackingEvent } from '../types';
 
 interface MetricCard {
@@ -14,13 +14,23 @@ interface MetricCard {
 export default function DashboardPage() {
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [trackingEvents, setTrackingEvents] = useState<TrackingEvent[] | null>(null);
 
-  useEffect(() => {
+  const loadOrders = () => {
+    setLoading(true);
+    setError('');
     fetchOrders()
       .then((data) => setOrders(data.items))
-      .catch(() => setOrders([]))
+      .catch((err: unknown) => {
+        setOrders([]);
+        setError(extractApiError(err).message);
+      })
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadOrders();
   }, []);
 
   const metrics: MetricCard[] = [
@@ -70,6 +80,13 @@ export default function DashboardPage() {
           </div>
           {loading ? (
             <div className="p-12 text-center text-gray-400">加载中...</div>
+          ) : error ? (
+            <div className="p-12 text-center">
+              <p className="text-red-500 text-sm mb-3">⚠️ {error}</p>
+              <button onClick={loadOrders} className="text-sm text-blue-600 hover:text-blue-800 font-medium">
+                重试
+              </button>
+            </div>
           ) : orders.length === 0 ? (
             <div className="p-12 text-center text-gray-400">暂无运单数据</div>
           ) : (

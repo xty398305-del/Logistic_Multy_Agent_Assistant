@@ -6,6 +6,7 @@ data from :mod:`logistics_agent.mock.mock_data`.
 
 from __future__ import annotations
 
+import copy
 import datetime
 from typing import Any, Dict, List, Optional
 
@@ -22,14 +23,27 @@ def _err(msg: str, code: str = "-1") -> dict:
     return {"code": code, "msg": msg, "data": None}
 
 
+# ── Reverse index for fast order lookup ──────────────────────────────────
+
+_order_index: Dict[str, dict] = {}
+
+
+def _build_order_index() -> None:
+    """Build a reverse index mapping all identifiers to order dicts."""
+    _order_index.clear()
+    for cust_num, order in mock_data.ORDERS.items():
+        _order_index[cust_num] = order
+        _order_index[order["systemnumber"]] = order
+        _order_index[order["waybillnumber"]] = order
+
+
+# Build on module load
+_build_order_index()
+
+
 def _find_order(order_number: str) -> Optional[dict]:
     """Look up an order by customer number, system number, or waybill number."""
-    if order_number in mock_data.ORDERS:
-        return mock_data.ORDERS[order_number]
-    for order in mock_data.ORDERS.values():
-        if order_number in (order["systemnumber"], order["waybillnumber"]):
-            return order
-    return None
+    return _order_index.get(order_number)
 
 
 # ====================================================================
@@ -180,6 +194,8 @@ def search_channel_price(countrycode: str = "", weight: str = "0") -> dict:
         results = [p for p in results if p["countrycode"] == countrycode.upper()]
     if not results:
         return _ok({"channels": [], "msg": f"目的地 {countrycode} 暂无可用渠道 / No channels for {countrycode}"})
+    # Deep-copy to avoid mutating shared source data
+    results = copy.deepcopy(results)
     # Calculate estimate for each channel
     w = max(float(weight or "0"), 0.5)
     for r in results:

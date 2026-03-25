@@ -85,6 +85,3 @@ def setup_llm_env() -> None:
                 base = base + "/v1"
             os.environ["OPENAI_API_BASE"] = base
 
-
-# Auto-setup on import
-setup_llm_env()

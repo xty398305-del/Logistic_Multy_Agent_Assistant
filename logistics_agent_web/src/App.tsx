@@ -2,6 +2,13 @@ import { BrowserRouter, Routes, Route, NavLink } from 'react-router-dom';
 import ChatPage from './pages/ChatPage';
 import DashboardPage from './pages/DashboardPage';
 
+const navLinkClass = ({ isActive }: { isActive: boolean }) =>
+  `flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors ${
+    isActive
+      ? 'bg-blue-50 text-blue-700'
+      : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+  }`;
+
 function App() {
   return (
     <BrowserRouter>
@@ -15,30 +22,11 @@ function App() {
             <p className="text-xs text-gray-500 mt-1">跨境物流智能助手</p>
           </div>
           <nav className="flex-1 p-4 space-y-1">
-            <NavLink
-              to="/"
-              end
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors ${
-                  isActive
-                    ? 'bg-blue-50 text-blue-700'
-                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
-                }`
-              }
-            >
+            <NavLink to="/" end className={navLinkClass}>
               <span className="text-lg">💬</span>
               AI 对话
             </NavLink>
-            <NavLink
-              to="/dashboard"
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-colors ${
-                  isActive
-                    ? 'bg-blue-50 text-blue-700'
-                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
-                }`
-              }
-            >
+            <NavLink to="/dashboard" className={navLinkClass}>
               <span className="text-lg">📊</span>
               运单看板
             </NavLink>

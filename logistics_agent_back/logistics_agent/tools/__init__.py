@@ -5,11 +5,9 @@ Provides auth injection, error wrapping, and mock/real API switching.
 
 from __future__ import annotations
 
-import json
 from typing import Any, Callable, Dict
 
 from logistics_agent.config import settings
-from logistics_agent.mock import mock_client
 
 
 def _wrap_result(api_response: dict) -> dict:

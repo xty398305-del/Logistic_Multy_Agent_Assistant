@@ -106,19 +106,6 @@ runner = Runner(agent=root_agent, app_name=APP_NAME, session_service=session_ser
 _active_sessions: Dict[str, str] = {}  # frontend_session_id -> adk_session_id
 
 
-async def _get_or_create_session(session_id: Optional[str] = None) -> str:
-    """Get an existing ADK session or create a new one."""
-    if session_id and session_id in _active_sessions:
-        return _active_sessions[session_id]
-
-    frontend_id = session_id or str(uuid.uuid4())
-    session = await session_service.create_session(
-        app_name=APP_NAME, user_id=USER_ID
-    )
-    _active_sessions[frontend_id] = session.id
-    return frontend_id
-
-
 # ── Request / Response Models ────────────────────────────────────────────
 
 class ChatRequest(BaseModel):
