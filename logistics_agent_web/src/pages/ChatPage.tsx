@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import ChatMessage from '../components/ChatMessage';
-import { sendMessage } from '../services/api';
+import { sendMessage, extractApiError } from '../services/api';
 import type { ChatMessage as ChatMessageType } from '../types';
 
 const EXAMPLES = [
@@ -48,8 +48,9 @@ export default function ChatPage() {
         timestamp: new Date(),
       };
       setMessages((prev) => [...prev, agentMsg]);
-    } catch (err: any) {
-      setError(err?.response?.data?.detail ?? '请求失败，请稍后重试');
+    } catch (err: unknown) {
+      const apiErr = extractApiError(err);
+      setError(apiErr.message);
     } finally {
       setLoading(false);
     }

@@ -1,7 +1,44 @@
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import type { ChatResponse, OrderListResponse, TrackingData } from '../types';
 
 const api = axios.create({ baseURL: '/api' });
+
+// ── Unified error handling ──────────────────────────────────────────────
+
+export interface ApiError {
+  message: string;
+  status?: number;
+  detail?: string;
+}
+
+/**
+ * Extract a user-friendly error message from an unknown caught value.
+ * Works with AxiosError, standard Error, and arbitrary values.
+ */
+export function extractApiError(err: unknown): ApiError {
+  if (err instanceof AxiosError) {
+    const status = err.response?.status;
+    const data = err.response?.data;
+    // Support unified ErrorResponse { code, message, detail, request_id }
+    const message =
+      typeof data?.message === 'string'
+        ? data.message
+        : typeof data?.detail === 'string'
+          ? data.detail
+          : err.message;
+    return {
+      message: message || '请求失败，请稍后重试',
+      status,
+      detail: data?.detail ?? data?.message,
+    };
+  }
+  if (err instanceof Error) {
+    return { message: err.message };
+  }
+  return { message: '未知错误，请稍后重试' };
+}
+
+// ── API functions ───────────────────────────────────────────────────────
 
 /** Send a chat message to the agent */
 export async function sendMessage(message: string, sessionId?: string): Promise<ChatResponse> {

@@ -64,22 +64,26 @@ An AI-powered cross-border logistics management system built with **Google ADK**
 
 ```
 LogisticsAgent/
-├── logistics_agent/          # Python backend
-│   ├── agent.py              # Root orchestrator agent
-│   ├── config.py             # Environment-based configuration
-│   ├── sub_agents/           # 4 specialist sub-agents
-│   ├── tools/                # 24 tool functions (API wrappers)
-│   ├── mock/                 # Mock data + simulated API client
-│   └── schemas/              # Pydantic data models
-├── web/                      # React frontend
+├── logistics_agent_back/          # Python backend
+│   ├── server.py                  # FastAPI entry point
+│   ├── requirements.txt           # Python dependencies
+│   ├── .env.example               # Environment variable template
+│   └── logistics_agent/           # Agent core package
+│       ├── agent.py               # Root orchestrator agent
+│       ├── config.py              # Environment-based configuration
+│       ├── sub_agents/            # 4 specialist sub-agents
+│       ├── tools/                 # 24 tool functions (API wrappers)
+│       ├── mock/                  # Mock data + simulated API client
+│       └── schemas/               # Pydantic data models
+├── logistics_agent_web/           # React frontend
 │   └── src/
-│       ├── pages/            # ChatPage, DashboardPage
-│       ├── components/       # ChatMessage, OrderCard, TrackingTimeline
-│       ├── services/api.ts   # HTTP client
-│       └── types/index.ts    # TypeScript interfaces
-├── server.py                 # FastAPI entry point
-├── requirements.txt          # Python dependencies
-└── .env.example              # Environment variable template
+│       ├── pages/                 # ChatPage, DashboardPage
+│       ├── components/            # ChatMessage, OrderCard, TrackingTimeline
+│       ├── services/api.ts        # HTTP client
+│       └── types/index.ts         # TypeScript interfaces
+├── README.md
+├── STARTUP.md                     # 启动指南
+└── CODE_REVIEW_SUMMARY.md        # 代码审查总结
 ```
 
 ## Setup
@@ -101,11 +105,12 @@ python -m venv venv
 source venv/bin/activate    # Windows: venv\Scripts\activate
 
 # 3. Install dependencies
+cd logistics_agent_back
 pip install -r requirements.txt
 
 # 4. Configure environment
 cp .env.example .env
-# Edit .env and set GOOGLE_API_KEY=your-key-here
+# Edit .env and set your LLM API Key
 
 # 5. Start the server
 python server.py
@@ -116,7 +121,7 @@ python server.py
 
 ```bash
 # In a new terminal
-cd web
+cd logistics_agent_web
 npm install
 npm run dev
 # Frontend runs at http://localhost:5173
@@ -126,6 +131,7 @@ npm run dev
 
 ```bash
 # You can also test the agent directly with ADK CLI
+cd logistics_agent_back
 adk run logistics_agent
 ```
 

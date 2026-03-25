@@ -35,3 +35,6 @@ Thumbs.db
 
 # Misc
 *.log
+
+# Repository local dependencies/cache
+node_modules/

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Dict, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 # IMPORTANT: config must be imported FIRST to set up LLM env vars
@@ -21,6 +23,10 @@ from google.genai import types as genai_types  # noqa: E402
 
 from logistics_agent.agent import root_agent  # noqa: E402
 from logistics_agent.mock import mock_client  # noqa: E402
+
+# ── Logging ──────────────────────────────────────────────────────────────
+
+logger = logging.getLogger("logistics_agent")
 
 # ── App setup ────────────────────────────────────────────────────────────
 
@@ -37,6 +43,56 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ── Unified error response model ────────────────────────────────────────
+
+class ErrorResponse(BaseModel):
+    code: str = Field(..., description="Error code")
+    message: str = Field(..., description="User-facing error message")
+    detail: Optional[str] = Field(None, description="Technical detail (debug)")
+    request_id: Optional[str] = Field(None, description="Request trace ID")
+
+
+@app.middleware("http")
+async def inject_request_id(request: Request, call_next):
+    """Inject a unique request_id into every request for traceability."""
+    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    """Return standardised error JSON for all HTTPExceptions."""
+    request_id = getattr(request.state, "request_id", None)
+    logger.warning("HTTPException [%s] %s – %s", exc.status_code, exc.detail, request_id)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=ErrorResponse(
+            code=str(exc.status_code),
+            message=exc.detail if isinstance(exc.detail, str) else "请求处理失败",
+            request_id=request_id,
+        ).model_dump(),
+    )
+
+
+@app.exception_handler(Exception)
+async def generic_exception_handler(request: Request, exc: Exception):
+    """Catch-all for unhandled exceptions — never leak stack traces."""
+    request_id = getattr(request.state, "request_id", None)
+    logger.exception("Unhandled exception – request_id=%s", request_id)
+    return JSONResponse(
+        status_code=500,
+        content=ErrorResponse(
+            code="INTERNAL_ERROR",
+            message="服务器内部错误，请稍后重试",
+            detail=str(exc) if settings.use_mock_api else None,  # only in dev/mock mode
+            request_id=request_id,
+        ).model_dump(),
+    )
 
 # ── ADK Session Management ───────────────────────────────────────────────
 
@@ -84,49 +140,48 @@ async def health_check():
 
 
 @app.post("/api/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
+async def chat(request: ChatRequest, raw_request: Request):
     """Send a message to the logistics AI agent and get a response.
 
     The agent orchestrator will route the message to the appropriate
     sub-agent (order, tracking, pricing, or reference).
     """
-    try:
-        frontend_id = request.session_id or str(uuid.uuid4())
+    request_id = getattr(raw_request.state, "request_id", "unknown")
+    logger.info("Chat request [%s]: %s", request_id, request.message[:120])
 
-        # Get or create ADK session
-        if frontend_id not in _active_sessions:
-            session = await session_service.create_session(
-                app_name=APP_NAME, user_id=USER_ID
-            )
-            _active_sessions[frontend_id] = session.id
+    frontend_id = request.session_id or str(uuid.uuid4())
 
-        adk_session_id = _active_sessions[frontend_id]
-
-        # Build user message content
-        user_content = genai_types.Content(
-            role="user",
-            parts=[genai_types.Part(text=request.message)],
+    # Get or create ADK session
+    if frontend_id not in _active_sessions:
+        session = await session_service.create_session(
+            app_name=APP_NAME, user_id=USER_ID
         )
+        _active_sessions[frontend_id] = session.id
 
-        # Run the agent
-        final_response = ""
-        async for event in runner.run_async(
-            user_id=USER_ID,
-            session_id=adk_session_id,
-            new_message=user_content,
-        ):
-            if event.is_final_response():
-                for part in event.content.parts:
-                    if part.text:
-                        final_response += part.text
+    adk_session_id = _active_sessions[frontend_id]
 
-        if not final_response:
-            final_response = "抱歉，我暂时无法处理您的请求。请稍后再试。/ Sorry, I could not process your request. Please try again."
+    # Build user message content
+    user_content = genai_types.Content(
+        role="user",
+        parts=[genai_types.Part(text=request.message)],
+    )
 
-        return ChatResponse(response=final_response, session_id=frontend_id)
+    # Run the agent
+    final_response = ""
+    async for event in runner.run_async(
+        user_id=USER_ID,
+        session_id=adk_session_id,
+        new_message=user_content,
+    ):
+        if event.is_final_response():
+            for part in event.content.parts:
+                if part.text:
+                    final_response += part.text
 
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Agent error: {str(exc)}")
+    if not final_response:
+        final_response = "抱歉，我暂时无法处理您的请求。请稍后再试。/ Sorry, I could not process your request. Please try again."
+
+    return ChatResponse(response=final_response, session_id=frontend_id)
 
 
 @app.get("/api/orders")
