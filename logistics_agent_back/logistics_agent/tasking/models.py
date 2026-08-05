@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from enum import Enum
 from typing import Any, Dict, Optional
 
@@ -9,8 +10,6 @@ from pydantic import BaseModel, Field
 
 
 class TaskStatus(str, Enum):
-    """Lifecycle states exposed to agents and API callers."""
-
     PENDING_CONFIRMATION = "pending_confirmation"
     EXECUTING = "executing"
     SUCCEEDED = "succeeded"
@@ -20,19 +19,19 @@ class TaskStatus(str, Enum):
 
 
 class StructuredTask(BaseModel):
-    """A validated business command created before any side effect occurs."""
-
     task_id: str
     domain: str
     action: str
     parameters: Dict[str, Any] = Field(default_factory=dict)
+    user_id: str
+    tenant_id: str
+    session_id: str
     requires_confirmation: bool = False
     idempotency_key: Optional[str] = None
+    created_at: float = Field(default_factory=time.time)
 
 
 class TaskResult(BaseModel):
-    """Stable result contract returned by the task gateway."""
-
     task_id: str
     domain: str
     action: str
@@ -45,5 +44,4 @@ class TaskResult(BaseModel):
     confirmation_summary: Optional[str] = None
 
     def to_tool_result(self) -> dict:
-        """Return a JSON-compatible dictionary that is easy for an LLM to read."""
         return self.model_dump(mode="json", exclude_none=True)

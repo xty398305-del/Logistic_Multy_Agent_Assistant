@@ -1,14 +1,15 @@
-"""Whitelist-based deterministic executor for structured business tasks."""
+"""Whitelist-based deterministic executor using a pluggable task repository."""
 
 from __future__ import annotations
 
-import threading
-import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional
 
+from logistics_agent.config import settings
 from logistics_agent.tasking.models import StructuredTask, TaskResult, TaskStatus
+from logistics_agent.tasking.repositories import create_task_repository
+from logistics_agent.tasking.repositories.base import ClaimResult, TaskRepositoryError
 
 TaskHandler = Callable[[Mapping[str, Any]], dict]
 TaskValidator = Callable[[Mapping[str, Any]], Dict[str, Any]]
@@ -17,31 +18,18 @@ TaskSummarizer = Callable[[Mapping[str, Any]], str]
 
 @dataclass(frozen=True)
 class TaskDefinition:
-    """Server-owned execution policy for one allowed business action."""
-
     handler: TaskHandler
     validator: TaskValidator
     requires_confirmation: bool = False
     summarizer: Optional[TaskSummarizer] = None
 
 
-@dataclass
-class PendingTask:
-    """A task waiting for explicit user confirmation."""
-
-    task: StructuredTask
-    created_at: float
-
-
 class DeterministicTaskExecutor:
     """Validate, authorize by whitelist, confirm, and execute business tasks."""
 
-    def __init__(self, pending_ttl_seconds: int = 900):
-        self.pending_ttl_seconds = pending_ttl_seconds
+    def __init__(self, repository=None):
+        self.repository = repository or create_task_repository()
         self._definitions: Dict[tuple[str, str], TaskDefinition] = {}
-        self._pending: Dict[str, PendingTask] = {}
-        self._completed: Dict[str, TaskResult] = {}
-        self._lock = threading.RLock()
 
     def register(
         self,
@@ -53,19 +41,12 @@ class DeterministicTaskExecutor:
         requires_confirmation: bool = False,
         summarizer: Optional[TaskSummarizer] = None,
     ) -> None:
-        """Register one action in the server-owned execution whitelist."""
         key = (domain, action)
-        definition = TaskDefinition(
-            handler=handler,
-            validator=validator,
-            requires_confirmation=requires_confirmation,
-            summarizer=summarizer,
-        )
-        with self._lock:
-            existing = self._definitions.get(key)
-            if existing and existing != definition:
-                raise ValueError(f"Task action already registered: {domain}.{action}")
-            self._definitions[key] = definition
+        definition = TaskDefinition(handler, validator, requires_confirmation, summarizer)
+        existing = self._definitions.get(key)
+        if existing and existing != definition:
+            raise ValueError(f"Task action already registered: {domain}.{action}")
+        self._definitions[key] = definition
 
     def submit(
         self,
@@ -73,128 +54,145 @@ class DeterministicTaskExecutor:
         domain: str,
         action: str,
         parameters: Mapping[str, Any],
+        user_id: str = "standalone-user",
+        tenant_id: str = "standalone-tenant",
+        session_id: str = "standalone-session",
         idempotency_key: Optional[str] = None,
     ) -> dict:
-        """Validate a task, then execute it or hold it for confirmation."""
         definition = self._definitions.get((domain, action))
+        task_id = str(uuid.uuid4())
         if definition is None:
-            return self._error(
-                task_id=str(uuid.uuid4()),
-                domain=domain,
-                action=action,
-                message=f"Unsupported task action: {domain}.{action}",
-                error_code="TASK_NOT_ALLOWED",
-            ).to_tool_result()
+            return self._error(task_id, domain, action, "Unsupported task action", "TASK_NOT_ALLOWED")
 
         try:
             validated = definition.validator(parameters)
         except Exception as exc:
             return self._error(
-                task_id=str(uuid.uuid4()),
-                domain=domain,
-                action=action,
-                message=f"Task validation failed: {exc}",
-                error_code="TASK_VALIDATION_ERROR",
-            ).to_tool_result()
+                task_id, domain, action, f"Task validation failed: {exc}", "TASK_VALIDATION_ERROR"
+            )
 
         task = StructuredTask(
-            task_id=str(uuid.uuid4()),
+            task_id=task_id,
             domain=domain,
             action=action,
             parameters=validated,
+            user_id=user_id,
+            tenant_id=tenant_id,
+            session_id=session_id,
             requires_confirmation=definition.requires_confirmation,
             idempotency_key=idempotency_key,
         )
+        if not definition.requires_confirmation:
+            return self._execute(task, definition).to_tool_result()
 
-        if definition.requires_confirmation:
-            summary = (
-                definition.summarizer(validated)
-                if definition.summarizer
-                else f"Execute {domain}.{action}"
-            )
-            with self._lock:
-                self._pending[task.task_id] = PendingTask(task=task, created_at=time.time())
-            return TaskResult(
-                task_id=task.task_id,
-                domain=domain,
-                action=action,
-                status=TaskStatus.PENDING_CONFIRMATION,
-                success=True,
-                message="Task validated. Explicit user confirmation is required before execution.",
-                confirmation_required=True,
-                confirmation_summary=summary,
-                data={"validated_parameters": validated},
-            ).to_tool_result()
+        summary = definition.summarizer(validated) if definition.summarizer else f"Execute {domain}.{action}"
+        try:
+            self.repository.save_pending(task, settings.tasks.pending_ttl_seconds)
+        except TaskRepositoryError as exc:
+            return self._error(task_id, domain, action, str(exc), "TASK_STORE_UNAVAILABLE")
 
-        return self._execute(task, definition).to_tool_result()
+        return TaskResult(
+            task_id=task_id,
+            domain=domain,
+            action=action,
+            status=TaskStatus.PENDING_CONFIRMATION,
+            success=True,
+            message="Task validated. Explicit user confirmation is required before execution.",
+            confirmation_required=True,
+            confirmation_summary=summary,
+            data={"validated_parameters": validated},
+        ).to_tool_result()
 
-    def confirm(self, task_id: str) -> dict:
-        """Execute a pending task exactly once after explicit confirmation."""
-        with self._lock:
-            completed = self._completed.get(task_id)
-            if completed is not None:
-                return completed.to_tool_result()
+    def confirm(
+        self,
+        task_id: str,
+        user_id: str = "standalone-user",
+        session_id: str = "standalone-session",
+    ) -> dict:
+        try:
+            claim = self.repository.claim(task_id, user_id, session_id)
+        except TaskRepositoryError as exc:
+            return self._error(task_id, "unknown", "unknown", str(exc), "TASK_STORE_UNAVAILABLE")
 
-            pending = self._pending.pop(task_id, None)
+        early = self._claim_response(claim, task_id)
+        if early is not None:
+            return early
+        task = claim.task
+        assert task is not None
+        definition = self._definitions.get((task.domain, task.action))
+        if definition is None:
+            return self._error(task_id, task.domain, task.action, "Task action is no longer registered", "TASK_NOT_ALLOWED")
 
-        if pending is None:
-            return self._error(
-                task_id=task_id,
-                domain="unknown",
-                action="unknown",
-                message="Pending task was not found.",
-                error_code="TASK_NOT_FOUND",
-            ).to_tool_result()
-
-        if time.time() - pending.created_at > self.pending_ttl_seconds:
-            result = TaskResult(
-                task_id=task_id,
-                domain=pending.task.domain,
-                action=pending.task.action,
-                status=TaskStatus.EXPIRED,
-                success=False,
-                message="The pending task has expired. Please submit it again.",
-                error_code="TASK_EXPIRED",
-            )
-            with self._lock:
-                self._completed[task_id] = result
-            return result.to_tool_result()
-
-        definition = self._definitions[(pending.task.domain, pending.task.action)]
-        result = self._execute(pending.task, definition)
+        result = self._execute(task, definition)
+        try:
+            self.repository.save_result(result, settings.tasks.result_ttl_seconds)
+        except TaskRepositoryError:
+            # The handler has already run. Never retry it automatically here.
+            result.message += " (warning: result persistence failed)"
         return result.to_tool_result()
 
-    def cancel(self, task_id: str) -> dict:
-        """Cancel a pending task without executing its handler."""
-        with self._lock:
-            pending = self._pending.pop(task_id, None)
-        if pending is None:
-            return self._error(
-                task_id=task_id,
-                domain="unknown",
-                action="unknown",
-                message="Pending task was not found.",
-                error_code="TASK_NOT_FOUND",
-            ).to_tool_result()
+    def cancel(
+        self,
+        task_id: str,
+        user_id: str = "standalone-user",
+        session_id: str = "standalone-session",
+    ) -> dict:
+        try:
+            claim = self.repository.cancel(task_id, user_id, session_id)
+        except TaskRepositoryError as exc:
+            return self._error(task_id, "unknown", "unknown", str(exc), "TASK_STORE_UNAVAILABLE")
+        if claim.result is not None:
+            return claim.result.to_tool_result()
+        if claim.code != "cancelled" or claim.task is None:
+            return self._claim_response(claim, task_id) or self._error(
+                task_id, "unknown", "unknown", f"Cannot cancel task in state {claim.code}", "TASK_CONFLICT"
+            )
 
+        task = claim.task
         result = TaskResult(
             task_id=task_id,
-            domain=pending.task.domain,
-            action=pending.task.action,
+            domain=task.domain,
+            action=task.action,
             status=TaskStatus.CANCELLED,
             success=True,
             message="Task cancelled. No business operation was executed.",
         )
-        with self._lock:
-            self._completed[task_id] = result
+        try:
+            self.repository.save_result(result, settings.tasks.result_ttl_seconds)
+        except TaskRepositoryError:
+            result.message += " (warning: result persistence failed)"
         return result.to_tool_result()
 
-    def _execute(self, task: StructuredTask, definition: TaskDefinition) -> TaskResult:
-        """Execute one already validated and authorized task definition."""
+    def _claim_response(self, claim: ClaimResult, task_id: str) -> Optional[dict]:
+        if claim.code == "claimed":
+            return None
+        if claim.result is not None:
+            return claim.result.to_tool_result()
+        domain = claim.task.domain if claim.task else "unknown"
+        action = claim.task.action if claim.task else "unknown"
+        if claim.code == "forbidden":
+            return self._error(task_id, domain, action, "Task does not belong to this user/session", "TASK_FORBIDDEN")
+        if claim.code == "not_found":
+            return self._error(task_id, domain, action, "Task was not found or has expired", "TASK_NOT_FOUND")
+        if claim.code == "expired":
+            return self._error(task_id, domain, action, "Task has expired", "TASK_EXPIRED")
+        if claim.code == "executing":
+            return TaskResult(
+                task_id=task_id,
+                domain=domain,
+                action=action,
+                status=TaskStatus.EXECUTING,
+                success=True,
+                message="Task is already executing.",
+            ).to_tool_result()
+        return self._error(task_id, domain, action, f"Task is in state {claim.code}", "TASK_CONFLICT")
+
+    @staticmethod
+    def _execute(task: StructuredTask, definition: TaskDefinition) -> TaskResult:
         try:
             raw = definition.handler(task.parameters)
             success = bool(raw.get("success"))
-            result = TaskResult(
+            return TaskResult(
                 task_id=task.task_id,
                 domain=task.domain,
                 action=task.action,
@@ -205,27 +203,18 @@ class DeterministicTaskExecutor:
                 error_code=raw.get("error_code"),
             )
         except Exception as exc:
-            result = self._error(
+            return TaskResult(
                 task_id=task.task_id,
                 domain=task.domain,
                 action=task.action,
+                status=TaskStatus.FAILED,
+                success=False,
                 message=f"Task execution failed: {exc}",
                 error_code="TASK_EXECUTION_ERROR",
             )
 
-        with self._lock:
-            self._completed[task.task_id] = result
-        return result
-
     @staticmethod
-    def _error(
-        *,
-        task_id: str,
-        domain: str,
-        action: str,
-        message: str,
-        error_code: str,
-    ) -> TaskResult:
+    def _error(task_id: str, domain: str, action: str, message: str, code: str) -> dict:
         return TaskResult(
             task_id=task_id,
             domain=domain,
@@ -233,8 +222,8 @@ class DeterministicTaskExecutor:
             status=TaskStatus.FAILED,
             success=False,
             message=message,
-            error_code=error_code,
-        )
+            error_code=code,
+        ).to_tool_result()
 
 
 task_executor = DeterministicTaskExecutor()
