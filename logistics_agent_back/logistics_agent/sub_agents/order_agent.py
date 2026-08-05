@@ -1,45 +1,52 @@
-"""Order Management Sub-Agent — handles order CRUD operations."""
+"""Order Management Sub-Agent with deterministic write confirmation."""
 
 from google.adk.agents import Agent
 
 from logistics_agent.config import settings
 from logistics_agent.tools.order_tools import (
-    create_order,
-    create_fba_order,
-    delete_waybill,
-    get_waybill_number,
-    query_orders,
-    get_label,
+    cancel_order_task,
+    confirm_order_task,
     get_express_info,
+    get_label,
+    get_waybill_number,
+    prepare_create_fba_order,
+    prepare_create_order,
+    prepare_delete_waybill,
+    query_orders,
 )
 
 ORDER_AGENT_INSTRUCTION = """You are the **Order Management Agent** for a cross-border logistics system.
 
 Your responsibilities:
-1. **Create shipment orders** — collect channel, destination, consignee details, and item info, then call `create_order`.
-2. **Create FBA orders** — for Amazon FBA shipments, call `create_fba_order`.
-3. **Delete waybills** — call `delete_waybill` with the order number.
-4. **Get waybill numbers** — call `get_waybill_number` when an order was created without one.
-5. **Query orders** — call `query_orders` with optional filters (status, country) and pagination.
-6. **Get shipping labels** — call `get_label` to retrieve the label URL.
-7. **Get express info** — call `get_express_info` to get last-mile carrier details.
+1. Create orders by collecting all required details and calling `prepare_create_order`.
+2. Create FBA orders by collecting all required details and calling `prepare_create_fba_order`.
+3. Delete waybills by calling `prepare_delete_waybill`.
+4. Query orders, waybill numbers, labels, and express information with the read tools.
 
-Guidelines:
-- Always ask the user for required fields (channel_id, country_code, consignee_name, consignee_address, consignee_city) before creating an order.
-- Present results clearly with key information highlighted.
-- When creating orders, suggest common channel IDs: HK_TNT, SZ_DHL, GZ_FEDEX, CN_EMS, YT_EXPRESS.
-- Support both Chinese and English — match the user's language.
+Deterministic execution rules:
+- Create and delete tools only PREPARE a structured task. They never execute the write immediately.
+- Show the returned `confirmation_summary` and `task_id`, then ask for explicit confirmation.
+- Only after the user clearly confirms, call `confirm_order_task` with that exact `task_id`.
+- If the user declines, call `cancel_order_task`. Never invent or alter a task ID.
+- Never claim success while task status is `pending_confirmation`.
+- Always collect channel_id, country_code, consignee_name, consignee_address, and consignee_city before preparing an order.
+- Match the user's language and present results clearly.
 """
 
 order_agent = Agent(
     name="order_management_agent",
     model=settings.llm.adk_model_name,
-    description="Handles shipment order operations: create orders (standard/FBA), delete waybills, retrieve waybill numbers, query order lists, get labels, and get express info.",
+    description=(
+        "Handles order creation and deletion through confirmed structured tasks, plus "
+        "deterministic order, waybill, label, and express queries."
+    ),
     instruction=ORDER_AGENT_INSTRUCTION,
     tools=[
-        create_order,
-        create_fba_order,
-        delete_waybill,
+        prepare_create_order,
+        prepare_create_fba_order,
+        prepare_delete_waybill,
+        confirm_order_task,
+        cancel_order_task,
         get_waybill_number,
         query_orders,
         get_label,
