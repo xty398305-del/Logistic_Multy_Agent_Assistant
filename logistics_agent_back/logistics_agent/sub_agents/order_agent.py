@@ -1,9 +1,9 @@
-"""Order Management Sub-Agent with authenticated deterministic writes."""
+"""Order Management Sub-Agent with authenticated deterministic tools."""
 
 from google.adk.agents import Agent
 
 from logistics_agent.config import settings
-from logistics_agent.tools.secure_order_tools import (
+from logistics_agent.tools.order_tools import (
     cancel_order_task,
     confirm_order_task,
     get_express_info,
@@ -23,6 +23,7 @@ ORDER_AGENT_INSTRUCTION = """You are the Order Management Agent.
 - Never claim a write succeeded while status is pending_confirmation.
 - Collect channel_id, country_code, consignee_name, consignee_address, and consignee_city before preparing an order.
 - Use read tools for order lists, waybill numbers, labels, and express information.
+- All private order tools enforce identity and permissions through ADK ToolContext.
 - Match the user's language and never invent a task ID.
 """
 
@@ -31,7 +32,7 @@ order_agent = Agent(
     model=settings.llm.adk_model_name,
     description=(
         "Handles authenticated order creation/deletion through confirmed structured tasks, "
-        "plus deterministic order, waybill, label, and express queries."
+        "plus deterministic private order, waybill, label, and express queries."
     ),
     instruction=ORDER_AGENT_INSTRUCTION,
     tools=[

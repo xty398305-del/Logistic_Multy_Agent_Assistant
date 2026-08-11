@@ -11,7 +11,7 @@ from logistics_agent.tasking.models import StructuredTask, TaskResult, TaskStatu
 from logistics_agent.tasking.repositories import create_task_repository
 from logistics_agent.tasking.repositories.base import ClaimResult, TaskRepositoryError
 
-TaskHandler = Callable[[Mapping[str, Any]], dict]
+TaskHandler = Callable[[StructuredTask], dict]
 TaskValidator = Callable[[Mapping[str, Any]], Dict[str, Any]]
 TaskSummarizer = Callable[[Mapping[str, Any]], str]
 
@@ -63,12 +63,12 @@ class DeterministicTaskExecutor:
         task_id = str(uuid.uuid4())
         if definition is None:
             return self._error(task_id, domain, action, "Unsupported task action", "TASK_NOT_ALLOWED")
-
         try:
             validated = definition.validator(parameters)
         except Exception as exc:
             return self._error(
-                task_id, domain, action, f"Task validation failed: {exc}", "TASK_VALIDATION_ERROR"
+                task_id, domain, action,
+                f"Task validation failed: {exc}", "TASK_VALIDATION_ERROR",
             )
 
         task = StructuredTask(
@@ -85,12 +85,15 @@ class DeterministicTaskExecutor:
         if not definition.requires_confirmation:
             return self._execute(task, definition).to_tool_result()
 
-        summary = definition.summarizer(validated) if definition.summarizer else f"Execute {domain}.{action}"
+        summary = (
+            definition.summarizer(validated)
+            if definition.summarizer
+            else f"Execute {domain}.{action}"
+        )
         try:
             self.repository.save_pending(task, settings.tasks.pending_ttl_seconds)
         except TaskRepositoryError as exc:
             return self._error(task_id, domain, action, str(exc), "TASK_STORE_UNAVAILABLE")
-
         return TaskResult(
             task_id=task_id,
             domain=domain,
@@ -113,7 +116,6 @@ class DeterministicTaskExecutor:
             claim = self.repository.claim(task_id, user_id, session_id)
         except TaskRepositoryError as exc:
             return self._error(task_id, "unknown", "unknown", str(exc), "TASK_STORE_UNAVAILABLE")
-
         early = self._claim_response(claim, task_id)
         if early is not None:
             return early
@@ -121,13 +123,15 @@ class DeterministicTaskExecutor:
         assert task is not None
         definition = self._definitions.get((task.domain, task.action))
         if definition is None:
-            return self._error(task_id, task.domain, task.action, "Task action is no longer registered", "TASK_NOT_ALLOWED")
-
+            return self._error(
+                task_id, task.domain, task.action,
+                "Task action is no longer registered", "TASK_NOT_ALLOWED",
+            )
         result = self._execute(task, definition)
         try:
             self.repository.save_result(result, settings.tasks.result_ttl_seconds)
         except TaskRepositoryError:
-            # The handler has already run. Never retry it automatically here.
+            # The handler has already run. Retrying here could duplicate a side effect.
             result.message += " (warning: result persistence failed)"
         return result.to_tool_result()
 
@@ -145,9 +149,9 @@ class DeterministicTaskExecutor:
             return claim.result.to_tool_result()
         if claim.code != "cancelled" or claim.task is None:
             return self._claim_response(claim, task_id) or self._error(
-                task_id, "unknown", "unknown", f"Cannot cancel task in state {claim.code}", "TASK_CONFLICT"
+                task_id, "unknown", "unknown",
+                f"Cannot cancel task in state {claim.code}", "TASK_CONFLICT",
             )
-
         task = claim.task
         result = TaskResult(
             task_id=task_id,
@@ -170,12 +174,14 @@ class DeterministicTaskExecutor:
             return claim.result.to_tool_result()
         domain = claim.task.domain if claim.task else "unknown"
         action = claim.task.action if claim.task else "unknown"
-        if claim.code == "forbidden":
-            return self._error(task_id, domain, action, "Task does not belong to this user/session", "TASK_FORBIDDEN")
-        if claim.code == "not_found":
-            return self._error(task_id, domain, action, "Task was not found or has expired", "TASK_NOT_FOUND")
-        if claim.code == "expired":
-            return self._error(task_id, domain, action, "Task has expired", "TASK_EXPIRED")
+        messages = {
+            "forbidden": ("Task does not belong to this user/session", "TASK_FORBIDDEN"),
+            "not_found": ("Task was not found or has expired", "TASK_NOT_FOUND"),
+            "expired": ("Task has expired", "TASK_EXPIRED"),
+        }
+        if claim.code in messages:
+            message, code = messages[claim.code]
+            return self._error(task_id, domain, action, message, code)
         if claim.code == "executing":
             return TaskResult(
                 task_id=task_id,
@@ -185,12 +191,16 @@ class DeterministicTaskExecutor:
                 success=True,
                 message="Task is already executing.",
             ).to_tool_result()
-        return self._error(task_id, domain, action, f"Task is in state {claim.code}", "TASK_CONFLICT")
+        return self._error(
+            task_id, domain, action, f"Task is in state {claim.code}", "TASK_CONFLICT"
+        )
 
     @staticmethod
     def _execute(task: StructuredTask, definition: TaskDefinition) -> TaskResult:
         try:
-            raw = definition.handler(task.parameters)
+            # The handler receives the full task so identity, tenant, session and
+            # idempotency metadata remain available at the business-client boundary.
+            raw = definition.handler(task)
             success = bool(raw.get("success"))
             return TaskResult(
                 task_id=task.task_id,
